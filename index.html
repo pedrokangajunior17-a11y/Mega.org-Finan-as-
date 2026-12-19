@@ -4,6 +4,10 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
 <title>Fluxo de Caixa</title>
+<link rel="manifest" href="manifest.json" />
+<meta name="theme-color" content="#0e0e12" />
+<link rel="icon" href="icon-192.png" />
+<link rel="apple-touch-icon" href="icon-192.png" />
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <style>
@@ -192,6 +196,15 @@
   /* ── PAGE TITLE ── */
   .page-title { font-size: 28px; font-weight: 700; margin-bottom: 4px; }
   .page-sub { font-size: 13px; color: var(--text-muted); margin-bottom: 20px; }
+  .mov-item { cursor: pointer; }
+  .btn-danger { display: none; width: 100%; padding: 13px; border-radius: 14px; border: 1px solid var(--accent-red); background: transparent; color: var(--accent-red); font: 600 14px 'Sora', sans-serif; margin-top: 10px; cursor: pointer; }
+  .btn-danger.show { display: block; }
+  .bud-bar { height: 4px; background: var(--surface2); border-radius: 3px; margin-top: 8px; overflow: hidden; }
+  .bud-bar i { display: block; height: 100%; background: var(--accent-green); border-radius: 3px; }
+  .bud-bar i.warn { background: var(--accent-yellow); }
+  .bud-bar i.over { background: var(--accent-red); }
+  .data-btns { display: grid; gap: 10px; }
+  .data-btns .pill { text-align: left; padding: 14px 18px; border-radius: 14px; }
 </style>
 </head>
 <body>
@@ -324,8 +337,15 @@
   <!-- ═══════════════ CATEGORIAS ═══════════════ -->
   <div id="screen-categorias" class="screen">
     <div class="page-title">Categorias</div>
-    <div class="page-sub">Gastos por categoria este mês</div>
+    <div class="page-sub">Gastos do mês · toque numa categoria para definir o orçamento</div>
     <div class="cat-grid" id="cat-grid"></div>
+    <div class="section-header"><span class="section-title">Dados e backup</span></div>
+    <div class="card data-btns">
+      <button class="pill" onclick="exportBackup()">⬇ Exportar backup (JSON)</button>
+      <button class="pill" onclick="document.getElementById('imp').click()">⬆ Importar backup</button>
+      <button class="pill" onclick="exportCSV()">📄 Exportar CSV (Excel)</button>
+      <input type="file" id="imp" accept="application/json,.json" hidden onchange="importBackup(event)" />
+    </div>
   </div>
 
   <!-- ── NAV ── -->
@@ -357,7 +377,7 @@
   <div class="overlay" id="overlay" onclick="closeModalOutside(event)">
     <div class="modal" id="modal">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:24px;">
-        <span class="modal-title" style="margin:0;">Nova Transação</span>
+        <span class="modal-title" id="modal-title" style="margin:0;">Nova Transação</span>
         <button class="modal-close" onclick="closeModal()">✕</button>
       </div>
       <div class="type-toggle">
@@ -390,6 +410,7 @@
         <input type="date" id="f-date" />
       </div>
       <button class="btn-primary" onclick="saveTransaction()">Salvar Transação</button>
+      <button class="btn-danger" id="btn-del" onclick="deleteTx()">Excluir transação</button>
     </div>
   </div>
 
@@ -408,6 +429,9 @@ let movFilter = 'all';
 let relPeriod = 'mes';
 let donutChart = null;
 let barChart = null;
+let editingId = null, lastDeleted = null, toastTimer = null;
+let budgets = JSON.parse(localStorage.getItem('fc_budgets') || '{}');
+function esc(x) { return String(x).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
 const CAT_ICONS = {
   'Peça':'🔧','Ferramenta':'🛠️','Gasto Fixo':'🏠',
@@ -416,7 +440,7 @@ const CAT_ICONS = {
 };
 const CAT_COLORS = ['#4d9fff','#ff4d6a','#00e47c','#ffd166','#c77dff','#ff9f1c','#2ec4b6','#e71d36'];
 
-function save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(transactions)); }
+function save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(transactions)); localStorage.setItem('fc_budgets', JSON.stringify(budgets)); }
 
 function fmt(n) {
   return 'Kz ' + Number(n).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -428,7 +452,7 @@ function fmtShort(n) {
 // ═══════════════════════════════════════
 //  DATE HELPERS
 // ═══════════════════════════════════════
-function today() { return new Date().toISOString().split('T')[0]; }
+function today() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
 
 function isToday(d) { return d === today(); }
 
@@ -581,7 +605,7 @@ function renderHomeMovList() {
 
 function movHtml(t) {
   const isOut = t.type === 'saida';
-  return `<div class="mov-item">
+  return `<div class="mov-item" onclick="openModal(${t.id})">
     <div class="mov-icon ${isOut?'out':'inp'}">
       ${isOut
         ? '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ff4d6a" stroke-width="2.5" stroke-linecap="round"><path d="M7 17l10-10M7 7h10v10"/></svg>'
@@ -589,8 +613,8 @@ function movHtml(t) {
       }
     </div>
     <div class="mov-info">
-      <div class="mov-name">${t.description}</div>
-      <div class="mov-sub">${t.category} · ${t.date} </div>
+      <div class="mov-name">${esc(t.description)}</div>
+      <div class="mov-sub">${esc(t.category)} · ${t.date.split("-").reverse().join("/")}</div>
     </div>
     <div class="mov-amt ${isOut?'out':'inp'}">${isOut?'-':'+'}${fmtShort(t.value)}</div>
   </div>`;
@@ -732,32 +756,48 @@ function renderRanking(list) {
 // ═══════════════════════════════════════
 //  CATEGORIAS
 // ═══════════════════════════════════════
+function monthSpent(c) {
+  return transactions.filter(t => t.type === 'saida' && t.category === c && isThisMonth(t.date)).reduce((n, t) => n + t.value, 0);
+}
 function renderCategorias() {
   const mes = transactions.filter(t => isThisMonth(t.date) && t.type === 'saida');
-  const cats = Object.keys(CAT_ICONS);
-  const catMap = {};
-  mes.forEach(t => { catMap[t.category] = (catMap[t.category] || 0) + t.value; });
-
   const el = document.getElementById('cat-grid');
-  el.innerHTML = cats.map(c => {
+  el.innerHTML = Object.keys(CAT_ICONS).map(c => {
     const count = mes.filter(t => t.category === c).length;
-    const val = catMap[c] || 0;
-    return `<div class="cat-card">
+    const val = monthSpent(c), bud = budgets[c] || 0;
+    const pct = bud ? Math.min(100, Math.round(val / bud * 100)) : 0;
+    const cls = val > bud ? 'over' : (val >= bud * .8 ? 'warn' : '');
+    return `<div class="cat-card" onclick="setBudget('${c}')">
       <div class="cat-icon">${CAT_ICONS[c]}</div>
       <div class="cat-name">${c}</div>
-      <div class="cat-count">${count} mov · ${val > 0 ? fmt(val) : 'Kz 0,00'}</div>
+      <div class="cat-count">${count} mov · ${fmt(val)}</div>
+      ${bud ? `<div class="bud-bar"><i class="${cls}" style="width:${pct}%"></i></div><div class="cat-count">de ${fmt(bud)}</div>` : '<div class="cat-count">+ orçamento</div>'}
     </div>`;
   }).join('');
+}
+function setBudget(c) {
+  const v = prompt('Orçamento mensal de "' + c + '" em Kz (0 para remover):', budgets[c] || '');
+  if (v === null) return;
+  const n = parseFloat(String(v).replace(',', '.'));
+  if (isNaN(n) || n < 0) { showToast('Valor inválido', true); return; }
+  if (n === 0) delete budgets[c]; else budgets[c] = n;
+  save(); renderCategorias(); showToast('✓ Orçamento atualizado');
 }
 
 // ═══════════════════════════════════════
 //  MODAL / SAVE
 // ═══════════════════════════════════════
-function openModal() {
+function openModal(id) {
+  editingId = id || null;
+  const t = id ? transactions.find(x => x.id === id) : null;
   document.getElementById('overlay').classList.add('open');
-  document.getElementById('f-date').value = today();
-  document.getElementById('f-desc').value = '';
-  document.getElementById('f-val').value = '';
+  document.getElementById('modal-title').textContent = t ? 'Editar Transação' : 'Nova Transação';
+  document.getElementById('btn-del').classList.toggle('show', !!t);
+  if (t) setType(t.type);
+  document.getElementById('f-desc').value = t ? t.description : '';
+  document.getElementById('f-val').value = t ? t.value : '';
+  document.getElementById('f-date').value = t ? t.date : today();
+  if (t) document.getElementById('f-cat').value = t.category;
 }
 function closeModal() { document.getElementById('overlay').classList.remove('open'); }
 function closeModalOutside(e) { if (e.target === document.getElementById('overlay')) closeModal(); }
@@ -770,6 +810,11 @@ function setType(t) {
   bOut.className = 'type-btn' + (t==='saida' ? ' active-out' : '');
 }
 
+function refresh() {
+  const id = document.querySelector('.screen.active').id.replace('screen-', '');
+  ({ home: renderHome, movimentos: renderMovimentos, relatorios: renderRelatorios, categorias: renderCategorias })[id]();
+}
+
 function saveTransaction() {
   const desc = document.getElementById('f-desc').value.trim();
   const val = parseFloat(document.getElementById('f-val').value);
@@ -780,12 +825,76 @@ function saveTransaction() {
   if (!val || val <= 0) { showToast('Informe um valor válido', true); return; }
   if (!date) { showToast('Selecione a data', true); return; }
 
-  const t = { id: Date.now(), type: currentType, description: desc, value: val, category: cat, date };
-  transactions.unshift(t);
+  const wasEditing = !!editingId;
+  if (wasEditing) {
+    const t = transactions.find(x => x.id === editingId);
+    Object.assign(t, { type: currentType, description: desc, value: val, category: cat, date });
+  } else {
+    transactions.unshift({ id: Date.now(), type: currentType, description: desc, value: val, category: cat, date });
+  }
   save();
   closeModal();
-  showToast(currentType === 'entrada' ? '✓ Entrada registrada!' : '✓ Lançamento registrado!');
-  renderHome();
+  refresh();
+
+  const bud = budgets[cat];
+  if (currentType === 'saida' && bud && isThisMonth(date)) {
+    const sp = monthSpent(cat);
+    if (sp > bud) { showToast('⚠ Orçamento de ' + cat + ' ultrapassado!', true); return; }
+    if (sp >= bud * .8) { showToast('⚠ ' + cat + ': já gastou ' + Math.round(sp / bud * 100) + '% do orçamento', true); return; }
+  }
+  showToast(wasEditing ? '✓ Transação atualizada' : (currentType === 'entrada' ? '✓ Entrada registrada!' : '✓ Lançamento registrado!'));
+}
+
+function deleteTx() {
+  const i = transactions.findIndex(x => x.id === editingId);
+  if (i < 0) return;
+  lastDeleted = { t: transactions[i], i };
+  transactions.splice(i, 1);
+  save(); closeModal(); refresh();
+  const el = document.getElementById('toast');
+  el.className = 'toast';
+  el.innerHTML = 'Transação excluída <button onclick="undoDelete()" style="margin-left:10px;background:rgba(0,0,0,.2);border:0;border-radius:20px;padding:4px 12px;font:700 13px Sora,sans-serif;cursor:pointer">Desfazer</button>';
+  requestAnimationFrame(() => el.classList.add('show'));
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 5000);
+}
+function undoDelete() {
+  if (!lastDeleted) return;
+  transactions.splice(lastDeleted.i, 0, lastDeleted.t);
+  lastDeleted = null;
+  save(); refresh(); showToast('✓ Transação restaurada');
+}
+
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+}
+function exportBackup() {
+  download('fluxo-caixa-backup-' + today() + '.json', JSON.stringify({ transactions, budgets }, null, 2), 'application/json');
+  showToast('✓ Backup exportado');
+}
+function exportCSV() {
+  const q = v => '"' + String(v).replace(/"/g, '""') + '"';
+  const rows = [['Data', 'Tipo', 'Descrição', 'Categoria', 'Valor (Kz)']].concat(
+    [...transactions].sort((a, b) => a.date.localeCompare(b.date)).map(t => [t.date, t.type === 'entrada' ? 'Entrada' : 'Saída', t.description, t.category, String(t.value).replace('.', ',')]));
+  download('fluxo-caixa-' + today() + '.csv', '\ufeff' + rows.map(r => r.map(q).join(';')).join('\r\n'), 'text/csv;charset=utf-8');
+  showToast('✓ CSV exportado');
+}
+function importBackup(e) {
+  const f = e.target.files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => {
+    try {
+      const d = JSON.parse(r.result);
+      const list = Array.isArray(d) ? d : d.transactions;
+      if (!Array.isArray(list)) throw 0;
+      if (!confirm('Substituir os dados atuais por ' + list.length + ' transação(ões) do backup?')) return;
+      transactions = list; budgets = (!Array.isArray(d) && d.budgets) || {};
+      save(); refresh(); showToast('✓ Backup importado');
+    } catch (_) { showToast('Arquivo de backup inválido', true); }
+  };
+  r.readAsText(f); e.target.value = '';
 }
 
 // ═══════════════════════════════════════
@@ -796,13 +905,15 @@ function showToast(msg, err = false) {
   t.textContent = msg;
   t.className = 'toast' + (err ? ' err' : '');
   requestAnimationFrame(() => { t.classList.add('show'); });
-  setTimeout(() => t.classList.remove('show'), 2400);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2400);
 }
 
 // ═══════════════════════════════════════
 //  INIT
 // ═══════════════════════════════════════
 renderHome();
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>
 </body>
 </html>
